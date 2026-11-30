@@ -442,11 +442,17 @@ prune_links() {
     esac
   done < <(
     # $HOME itself, then each top-level folder of home/ once, all the way down.
+    # ~/Library is too big to walk, so only the app folders that home/Library
+    # holds (e.g. Library/Application Support/<app>) are walked there.
     find "$HOME" -mindepth 1 -maxdepth 1 -type l -print
     while IFS= read -r dir; do
-      is_macos || [[ "$dir" != "${HOME_DIR}/Library" ]] || continue
       [[ -d "${HOME}/${dir#"${HOME_DIR}"/}" ]] && find "${HOME}/${dir#"${HOME_DIR}"/}" -type l -print
-    done < <(find "$HOME_DIR" -mindepth 1 -maxdepth 1 -type d -print)
+    done < <(
+      find "$HOME_DIR" -mindepth 1 -maxdepth 1 -type d ! -name Library -print
+      if is_macos && [[ -d "${HOME_DIR}/Library" ]]; then
+        find "${HOME_DIR}/Library" -mindepth 2 -maxdepth 2 -type d -print
+      fi
+    )
   )
 }
 
