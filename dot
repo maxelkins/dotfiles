@@ -344,8 +344,9 @@ skills_cli() {
 }
 
 # Print "<name>\t<install source>" for each skill in the lock file. A skill kept
-# outside the repository's default skills/ folder is installed from that folder,
-# because the same name can exist once per host (apps/kiro-cli, apps/qwen-code).
+# outside the repository's default skills/ folder is installed from the folder
+# that holds it (apps/skills/core), because the same name can exist once per
+# host (apps/kiro-cli, apps/qwen-code). Skills in one folder share a source.
 locked_skills() {
   local node_dir
   node_dir="$(pi_node_dir)" || return 1
@@ -353,30 +354,48 @@ locked_skills() {
   "${node_dir}/bin/node" -e '
     const lock = require(process.argv[1]).skills;
     for (const [name, s] of Object.entries(lock)) {
-      const dir = (s.skillPath || "").includes("/") ? s.skillPath.replace(/\/[^/]*$/, "") : "";
-      const install = dir && !dir.startsWith("skills/") ? `${s.source}/${dir}` : s.sourceUrl || s.source;
+      const dir = (s.skillPath || "").split("/").slice(0, -2).join("/");
+      const install = dir && dir !== "skills" && !dir.startsWith("skills/") ? `${s.source}/${dir}` : s.sourceUrl || s.source;
       console.log(name + "\t" + install);
     }
   ' "${HOME_DIR}/.agents/.skill-lock.json"
 }
 
+# Add the skills in "<name>\t<source>" lines with one skills CLI run per source,
+# so each repository is cloned once. Adding an installed skill updates it.
+add_skills() {
+  local list="$1" source name from args failed=0
+  for source in $(printf '%s' "$list" | cut -f2 | sort -u); do
+    args=()
+    while IFS=$'\t' read -r name from; do
+      [[ "$from" == "$source" ]] && args+=(--skill "$name")
+    done <<<"$list"
+    skills_cli add "$source" --global "${args[@]}" --agent "${SKILL_AGENTS[@]}" --yes </dev/null || failed=1
+  done
+  return "$failed"
+}
+
 install_skills() {
   step "Skills"
-  local skills name source failed=0
+  local skills name source missing=""
   skills="$(locked_skills)" || { err "Could not read the skill lock file"; return 1; }
   while IFS=$'\t' read -r name source; do
     if [[ -f "${HOME}/.agents/skills/${name}/SKILL.md" ]]; then
       ok "$name"
-      continue
+    else
+      missing+="${name}"$'\t'"${source}"$'\n'
     fi
-    skills_cli add "$source" --global --skill "$name" --agent "${SKILL_AGENTS[@]}" --yes </dev/null || failed=1
   done <<<"$skills"
-  return "$failed"
+  add_skills "$missing"
 }
 
+# Re-add every locked skill: one clone per source, where `skills update`
+# clones once per skill.
 update_skills() {
-  install_skills || return 1
-  skills_cli update --global --yes </dev/null
+  step "Skills"
+  local skills
+  skills="$(locked_skills)" || { err "Could not read the skill lock file"; return 1; }
+  add_skills "$skills"
 }
 
 check_skills() {
