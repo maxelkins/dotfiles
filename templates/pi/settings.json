@@ -12,6 +12,7 @@
     },
     "npm:pi-web-access",
     "npm:@juicesharp/rpiv-ask-user-question",
-    "npm:pi-zentui"
+    "npm:pi-zentui",
+    "https://github.com/earendil-works/pi-claude-code"
   ]
 }
