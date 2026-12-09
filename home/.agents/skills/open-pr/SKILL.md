@@ -50,4 +50,9 @@ _To be added._
 - **Handle.** `glab api user | jq -r .username`.
 - **Fixes line.** `Closes #<issue>`.
 - **Create.** `glab mr create --yes --title "<title>" --description-file - <<'EOF'`. `--yes` skips glab's confirmation prompt.
-- **Images.** `--attach` is GitHub-only; leave the Screenshots placeholder for the reviewer.
+- **Images.** Upload each file in place of `--attach`, and swap its `./file.png` reference for the `markdown` field the upload returns. `glab api` cannot send the file, so use `curl`; the token stays in the command, out of files and logs:
+
+  ```sh
+  curl -sS -H "PRIVATE-TOKEN: $(glab config get token --host <host>)" -F file=@./file.png \
+    "https://<host>/api/v4/projects/$(glab repo view -F json --jq .id)/uploads" | jq -r .markdown
+  ```
