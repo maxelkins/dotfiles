@@ -9,7 +9,7 @@ The value is the fixed structure; keep prose minimal.
 
 This skill owns PR creation, including writing the body of a new PR. It takes precedence over the generic `pr` skill when you open one.
 
-The **forge** is the host in `git remote get-url origin`. A GitLab host makes the PR a merge request (MR): follow the steps with the substitutions under [GitLab](#gitlab).
+Read the **Git host** from `git remote get-url origin`. GitLab makes the PR a merge request (MR): follow the steps with the substitutions under [GitLab](#gitlab).
 
 ## Steps
 
