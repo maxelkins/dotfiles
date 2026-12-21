@@ -26,7 +26,7 @@ Open a new shell, then run `dot check`.
 ## Commands
 
 ```text
-dot setup [base|personal|work]  Install packages, tools, Pi, skills, and links
+dot setup [base|personal|work]  Install packages, tools, Node, Pi, skills, and links
 dot update                      Pull this repo, then upgrade everything
 dot check                       Report anything setup has not done
 dot link                        Link home/ into $HOME
@@ -58,7 +58,9 @@ templates/pi/           Pi files copied once, then owned by Pi
 - **Links.** `dot link` (also run by setup and update) links every file under `home/` into `$HOME`. Anything already in the way moves to `~/.local/state/dotfiles/backups/<timestamp>/`. `home/Library/` is not linked on Linux.
 - **Profiles (macOS).** `dot setup work` saves `work` to `~/.config/dotfiles/profile`. Every Mac installs `packages/bundle`, plus `bundle.<profile>` unless the profile is `base`.
 - **Linux tools.** Setup runs each line of `packages/install.linux` whose command is missing; update runs them all again. `install_release` in `dot` downloads the latest GitHub or GitLab release.
-- **Shell.** macOS uses zsh with Oh My Zsh. Linux keeps bash. Setup adds one line to the top of `~/.bashrc` and `~/.profile` that loads `~/.config/dotfiles/env.sh`, so `~/.local/bin` and asdf shims are on `PATH` even for non-interactive SSH commands.
+- **Shell.** macOS uses zsh with Oh My Zsh. Linux keeps bash. Setup adds one line to the top of `~/.bashrc` and `~/.profile` that loads `~/.config/dotfiles/env.sh`, so `~/.local/bin`, Vite+, and asdf shims are on `PATH` even for non-interactive SSH commands.
+- **Node (Linux).** Setup and update install the Node in this repo's `.tool-versions` with asdf and make it the default with `asdf set --home`, so `node` works outside any project. Bump that one line to move both.
+- **npm and Vite+ (Linux).** `packages/install.linux` installs [Vite+](https://viteplus.dev) (`vp`) with Node left to asdf and npm managed by Vite+. Its `npm` shim comes before asdf's on `PATH` and runs the npm a project pins in `devEngines.packageManager`, or npm 12 (`NPM_MAJOR` in `dot`) where nothing is pinned, on any asdf Node version. Setup and update also install npm 12 into the default Node, for programs that Node starts, since asdf puts that Node's own `npm` first for them.
 - **Local shell config.** `~/.zshrc` sources `~/.zshrc.local` when it exists. Keep machine-specific or work-only settings there.
 
 ## Pi

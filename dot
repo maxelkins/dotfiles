@@ -3,8 +3,8 @@
 #
 # home/ mirrors $HOME and is linked with GNU Stow. Packages live in packages/.
 # Everything else is in this file, top to bottom: output helpers, packages,
-# Linux tools, Pi, skills, links, then the commands. Keep it bash 3.2 safe:
-# macOS runs it with /bin/bash.
+# Linux tools, shell, Node, Pi, skills, links, then the commands. Keep it
+# bash 3.2 safe: macOS runs it with /bin/bash.
 # shellcheck disable=SC2088 # "~/" in messages is display text
 set -euo pipefail
 
@@ -20,10 +20,12 @@ HOME_DIR="${DOT_ROOT}/home"
 PACKAGES="${DOT_ROOT}/packages"
 PROFILE_FILE="${XDG_CONFIG_HOME:-${HOME}/.config}/dotfiles/profile"
 PI_PACKAGE="@earendil-works/pi-coding-agent"
+NPM_MAJOR=12
 SKILL_AGENTS=(pi claude-code)
 unset self dir
 
-export PATH="${HOME}/.local/bin:${ASDF_DATA_DIR:-${HOME}/.asdf}/shims:${PATH}"
+VP_BIN="${XDG_DATA_HOME:-${HOME}/.local/share}/vite-plus/bin"
+export PATH="${HOME}/.local/bin:${VP_BIN}:${ASDF_DATA_DIR:-${HOME}/.asdf}/shims:${PATH}"
 
 # ─── Output ──────────────────────────────────────────────────────────────────
 
@@ -294,6 +296,49 @@ check_shell() {
   grep -qF '.config/dotfiles/env.sh' "${HOME}/.bashrc" 2>/dev/null || { warn "~/.bashrc does not load the dot PATH"; return 1; }
 }
 
+# ─── Node (Linux) ────────────────────────────────────────────────────────────
+# The global asdf Node (~/.tool-versions) is the version in this repo's own
+# .tool-versions, so node works outside any project. On PATH, npm is Vite+'s
+# shim (packages/install.linux): a project's devEngines pin when it has one,
+# otherwise npm NPM_MAJOR, on any Node. That Node also gets npm NPM_MAJOR
+# itself, because asdf puts a Node's own bin first for what node starts.
+
+asdf_nodejs_plugin() {
+  asdf plugin list 2>/dev/null | grep -qx nodejs || asdf plugin add nodejs
+}
+
+repo_node_version() {
+  awk '$1 == "nodejs" { print $2 }' "${DOT_ROOT}/.tool-versions"
+}
+
+install_node() {
+  is_linux || return 0
+  step "Node"
+  have asdf || { err "asdf is required to install Node"; return 1; }
+  local version
+  version="$(repo_node_version)"
+  [[ -n "$version" ]] || { err "No nodejs version in ${DOT_ROOT}/.tool-versions"; return 1; }
+  asdf_nodejs_plugin || return 1
+  asdf install nodejs "$version" || return 1
+  (cd "$HOME" && asdf set --home nodejs "$version") || return 1
+  ok "Node $version is the default in ~/.tool-versions"
+  local node_dir
+  node_dir="$(cd "$HOME" && asdf where nodejs)" || return 1
+  PATH="${node_dir}/bin:${PATH}" npm install -g --no-fund --no-audit "npm@${NPM_MAJOR}" || return 1
+  asdf reshim nodejs "$version" || return 1
+  have vp || { err "vp is required to provide npm $NPM_MAJOR; run: dot setup"; return 1; }
+  (cd "$HOME" && vp env default "npm@${NPM_MAJOR}") </dev/null || return 1
+  ok "npm $(cd "$HOME" && npm -v) is the default npm"
+}
+
+check_node() {
+  is_linux || return 0
+  local npm_version
+  (cd "$HOME" && node -v) >/dev/null 2>&1 || { warn "node does not run in ~; run: dot setup"; return 1; }
+  npm_version="$(cd "$HOME" && npm -v 2>/dev/null)" || npm_version=""
+  [[ "${npm_version%%.*}" == "$NPM_MAJOR" ]] || { warn "npm in ~ is ${npm_version:-missing}, not $NPM_MAJOR; run: dot setup"; return 1; }
+}
+
 # ─── Pi ──────────────────────────────────────────────────────────────────────
 # Pi runs on its own Node, pinned in ~/.config/pi-runtime/.tool-versions, so a
 # project's .tool-versions cannot swap it out. ~/.local/bin/pi starts it.
@@ -305,7 +350,7 @@ pi_node_dir() {
 install_pi() {
   step "Pi"
   have asdf || { err "asdf is required to install Pi"; return 1; }
-  asdf plugin list 2>/dev/null | grep -qx nodejs || asdf plugin add nodejs || return 1
+  asdf_nodejs_plugin || return 1
   (cd "${HOME_DIR}/.config/pi-runtime" && asdf install nodejs) || return 1
   local node_dir
   node_dir="$(pi_node_dir)" || return 1
@@ -550,21 +595,21 @@ cmd_setup() {
     printf 'Profile: %s\n' "$(profile)"
   fi
   # Links first: Pi's runtime pin and the skill lock are read from home/.
-  run_all install_packages install_linux_tools install_shell link_home install_pi install_skills configure_repo
+  run_all install_packages install_linux_tools install_shell link_home install_node install_pi install_skills configure_repo
   finish "Setup complete. Open a new shell, then run: dot check"
 }
 
 cmd_update() {
   # pull_repo returns success for the intentional skips (dirty tree, no
   # upstream); a real pull failure is kept in the final status.
-  run_all pull_repo update_packages update_linux_tools link_home install_pi update_skills
+  run_all pull_repo update_packages update_linux_tools link_home install_node install_pi update_skills
   finish "Everything is up to date"
 }
 
 cmd_check() {
   local name fn failed=0
   for name in packages:check_packages tools:check_linux_tools shell:check_shell \
-    links:check_links pi:check_pi skills:check_skills; do
+    links:check_links node:check_node pi:check_pi skills:check_skills; do
     fn="${name#*:}"
     if "$fn"; then ok "${name%%:*}"; else failed=1; fi
   done
@@ -583,7 +628,7 @@ usage() {
   cat <<'EOF'
 Usage: dot [--headless] <command>
 
-  setup [base|personal|work]  Install packages, tools, Pi, skills, and links.
+  setup [base|personal|work]  Install packages, tools, Node, Pi, skills, links.
                               The profile (macOS) picks an extra Brewfile.
   update                      Pull this repo, then upgrade everything.
   check                       Report anything setup has not done.

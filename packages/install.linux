@@ -10,3 +10,6 @@ glab    install_release https://gitlab.com/gitlab-org/cli/-/releases/permalink/l
 # gitleaks names its assets x64/arm64, not amd64/arm64
 gitleaks install_release https://github.com/gitleaks/gitleaks/releases/latest "https://github.com/gitleaks/gitleaks/releases/download/v{version}/gitleaks_{version}_linux_$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/').tar.gz" gitleaks
 claude  curl -fsSL https://claude.ai/install.sh | bash
+# Vite+ (vp). Node stays with asdf (VP_NODE_MANAGER=no); npm goes through vp's
+# shim, which honours each project's devEngines npm pin. dot sets PATH itself.
+vp      curl -fsSL https://vite.plus | CI=1 VP_NODE_MANAGER=no VP_NPM_MANAGER=yes VP_SELF_SETUP_NO_MODIFY_PATH=1 bash
