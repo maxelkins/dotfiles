@@ -1,0 +1,11 @@
+# Installed by `dot setup` on Linux when AppArmor restricts unprivileged user
+# namespaces (kernel.apparmor_restrict_unprivileged_userns=1, Ubuntu 23.10+).
+# Lets the browsers that T3 Code and Playwright download create the user
+# namespace Chromium's sandbox needs. Any version, under any home directory.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile t3-chrome-headless @{HOME}/{.t3/tools/chrome-headless-shell/**/chrome-headless-shell,.cache/ms-playwright/**/{chrome,chrome-headless-shell,headless_shell}} flags=(unconfined) {
+  userns,
+  include if exists <local/t3-chrome-headless>
+}

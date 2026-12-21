@@ -41,6 +41,7 @@ dot dock                        Set up the Dock (opt-in)
 ```text
 dot                     The whole tool
 home/                   Mirror of $HOME, linked with GNU Stow
+etc/apparmor.d/         AppArmor profiles setup installs on Linux (as root)
 packages/
   bundle                Brewfile for every Mac
   bundle.personal       Extra Brewfile for the personal profile
@@ -58,6 +59,7 @@ templates/pi/           Pi files copied once, then owned by Pi
 - **Links.** `dot link` (also run by setup and update) links every file under `home/` into `$HOME`. Anything already in the way moves to `~/.local/state/dotfiles/backups/<timestamp>/`. `home/Library/` is not linked on Linux.
 - **Profiles (macOS).** `dot setup work` saves `work` to `~/.config/dotfiles/profile`. Every Mac installs `packages/bundle`, plus `bundle.<profile>` unless the profile is `base`.
 - **Linux tools.** Setup runs each line of `packages/install.linux` whose command is missing; update runs them all again. `install_release` in `dot` downloads the latest GitHub or GitLab release.
+- **AppArmor (Linux).** Ubuntu sets `kernel.apparmor_restrict_unprivileged_userns=1`, which stops Chromium's sandbox from creating a user namespace, so T3 Code's browser preview and Playwright's browsers fail to start. When that restriction is on, setup and update copy each profile in `etc/apparmor.d/` to `/etc/apparmor.d/` and load it with `apparmor_parser -r`, using sudo. `t3-chrome-headless` lets `chrome-headless-shell` under `~/.t3/tools/` and `chrome`, `chrome-headless-shell` and `headless_shell` under `~/.cache/ms-playwright/` create one, for any version. The sysctl stays on, and the profile loads again at boot. A profile that already matches is left alone.
 - **Shell.** macOS uses zsh with Oh My Zsh. Linux keeps bash. Setup adds one line to the top of `~/.bashrc` and `~/.profile` that loads `~/.config/dotfiles/env.sh`, so `~/.local/bin` and asdf shims are on `PATH` even for non-interactive SSH commands.
 - **Local shell config.** `~/.zshrc` sources `~/.zshrc.local` when it exists. Keep machine-specific or work-only settings there.
 

@@ -5,6 +5,7 @@ This repository sets up a home directory on macOS and on Debian/Ubuntu Linux age
 ## Working rules
 
 - Treat `home/` as a mirror of `$HOME`. For example, edit `home/.config/starship.toml` for `~/.config/starship.toml`.
+- `etc/` mirrors `/etc` for the few system files `dot setup` installs as root on Linux, such as the AppArmor profiles in `etc/apparmor.d/`. Check a profile with `apparmor_parser -Q -K <file>`.
 - Keep machine state, credentials, sessions, caches, and generated files out of `home/`. `op://` references are fine; resolved values are not. Add a narrow `.gitignore` rule when a tool writes runtime files beside tracked configuration.
 - Keep `dot` a single, readable file. Prefer a list in `packages/` and a few plain lines over a new abstraction. It must stay bash 3.2 compatible, because macOS runs it with `/bin/bash`.
 - Packages: Homebrew in `packages/bundle`, plus `bundle.personal` and `bundle.work` for profiles. apt in `packages/bundle.linux`. Linux tools that apt lacks or ships too old go in `packages/install.linux`, as one line each: `<command> <install command>`.

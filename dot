@@ -2,9 +2,10 @@
 # dot: set up and maintain this machine from this repository.
 #
 # home/ mirrors $HOME and is linked with GNU Stow. Packages live in packages/.
-# Everything else is in this file, top to bottom: output helpers, packages,
-# Linux tools, Pi, skills, links, then the commands. Keep it bash 3.2 safe:
-# macOS runs it with /bin/bash.
+# etc/ holds the few system files setup installs as root. Everything else is
+# in this file, top to bottom: output helpers, packages, Linux tools, AppArmor,
+# shell, Pi, skills, links, then the commands. Keep it bash 3.2 safe: macOS
+# runs it with /bin/bash.
 # shellcheck disable=SC2088 # "~/" in messages is display text
 set -euo pipefail
 
@@ -256,6 +257,50 @@ check_linux_tools() {
   while read -r name _; do
     have "$name" || { warn "$name is not on PATH"; failed=1; }
   done < <(list_file "${PACKAGES}/install.linux")
+  return "$failed"
+}
+
+# ─── AppArmor (Linux) ────────────────────────────────────────────────────────
+# Ubuntu sets kernel.apparmor_restrict_unprivileged_userns=1, which stops a
+# program from creating a user namespace unless an AppArmor profile allows it.
+# Chromium's sandbox needs one, so the browsers T3 Code and Playwright download
+# fail to start. etc/apparmor.d/ mirrors /etc/apparmor.d: setup copies each
+# profile there and loads it, only on hosts with that restriction. The sysctl
+# stays on, and the profiles load again at every boot.
+
+APPARMOR_DIR="${DOT_ROOT}/etc/apparmor.d"
+
+restricts_userns() {
+  is_linux && [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null)" == 1 ]]
+}
+
+install_apparmor() {
+  restricts_userns || return 0
+  step "AppArmor"
+  local source name failed=0
+  for source in "$APPARMOR_DIR"/*; do
+    name="$(basename "$source")"
+    if cmp -s "$source" "/etc/apparmor.d/${name}"; then
+      ok "$name"
+    elif as_root apparmor_parser -Q -K "$source" &&
+      as_root install -m 0644 "$source" "/etc/apparmor.d/${name}" &&
+      as_root apparmor_parser -r "/etc/apparmor.d/${name}"; then
+      ok "$name is loaded"
+    else
+      err "Could not install the AppArmor profile $name"
+      failed=1
+    fi
+  done
+  return "$failed"
+}
+
+check_apparmor() {
+  restricts_userns || return 0
+  local source failed=0
+  for source in "$APPARMOR_DIR"/*; do
+    cmp -s "$source" "/etc/apparmor.d/$(basename "$source")" ||
+      { warn "AppArmor profile $(basename "$source") is not installed"; failed=1; }
+  done
   return "$failed"
 }
 
@@ -550,20 +595,21 @@ cmd_setup() {
     printf 'Profile: %s\n' "$(profile)"
   fi
   # Links first: Pi's runtime pin and the skill lock are read from home/.
-  run_all install_packages install_linux_tools install_shell link_home install_pi install_skills configure_repo
+  run_all install_packages install_linux_tools install_apparmor install_shell link_home install_pi install_skills configure_repo
   finish "Setup complete. Open a new shell, then run: dot check"
 }
 
 cmd_update() {
   # pull_repo returns success for the intentional skips (dirty tree, no
   # upstream); a real pull failure is kept in the final status.
-  run_all pull_repo update_packages update_linux_tools link_home install_pi update_skills
+  run_all pull_repo update_packages update_linux_tools install_apparmor link_home install_pi update_skills
   finish "Everything is up to date"
 }
 
 cmd_check() {
   local name fn failed=0
-  for name in packages:check_packages tools:check_linux_tools shell:check_shell \
+  for name in packages:check_packages tools:check_linux_tools \
+    apparmor:check_apparmor shell:check_shell \
     links:check_links pi:check_pi skills:check_skills; do
     fn="${name#*:}"
     if "$fn"; then ok "${name%%:*}"; else failed=1; fi
