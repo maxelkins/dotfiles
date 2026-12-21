@@ -28,4 +28,6 @@ After changing `dot` or `scripts/`, run:
 bash -n dot scripts/*.sh && shellcheck dot scripts/*.sh
 ```
 
+After changing `dot worktrees`, run `bash tests/worktrees.sh`. It works in a temporary `$HOME`; never test removal against real worktrees.
+
 After changing `.githooks/pre-commit` or the Gitleaks setup, run `bash tests/secret-scanning.sh`. Never silence a Gitleaks finding by allowlisting a path or rule; see README, "Secrets".

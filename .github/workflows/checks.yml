@@ -27,6 +27,8 @@ jobs:
         run: for f in dot scripts/*.sh tests/*.sh .githooks/pre-commit home/.local/bin/pi; do bash -n "$f"; done
       - name: Run shellcheck
         run: shellcheck -S warning dot scripts/*.sh home/.local/bin/pi tests/*.sh
+      - name: Test dot worktrees
+        run: bash tests/worktrees.sh
 
   secrets:
     name: Secret scan

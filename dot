@@ -538,6 +538,298 @@ pull_repo() {
   fi
 }
 
+# ─── Worktrees ───────────────────────────────────────────────────────────────
+# `dot worktrees` lists the finished git worktrees of each repository in ~/dev;
+# --apply removes them. A worktree is finished when its branch's PR or MR is
+# merged or closed (or, with none, the branch made commits that
+# origin/<default> now has), nothing in it is uncommitted or unpushed, no
+# process runs in it, and nothing in it changed for a day. Removal uses
+# `git worktree remove` and `git branch -d`, never force. T3 Code worktrees are
+# left to T3 Code when its own "Delete merged worktrees" setting is on.
+
+T3_HOME="${T3CODE_HOME:-${HOME}/.t3}"
+WORKTREE_IDLE_MINUTES=1440
+WORKTREE_UNIT=dot-worktrees
+WORKTREE_AGENT=com.github.maxelkins.dotfiles.worktrees
+
+# A path for display, with ~ for $HOME.
+tilde() {
+  case "$1" in
+    "$HOME"/*) printf '~/%s\n' "${1#"$HOME"/}" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# Working directory of every process this user can see, one per line.
+process_cwds() {
+  local cwd
+  if [[ -d /proc/self ]]; then
+    for cwd in /proc/[0-9]*/cwd; do readlink "$cwd" 2>/dev/null || true; done
+  elif have lsof; then
+    lsof -d cwd -Fn 2>/dev/null | sed -n 's/^n//p'
+  fi
+}
+
+# "<host> <path>" of a remote URL such as git@host:owner/repo.git or
+# https://host/owner/repo.git.
+remote_repo() {
+  local url="${1%.git}" host
+  url="${url%/}"
+  case "$url" in
+    *://*) url="${url#*://}"; url="${url#*@}"; host="${url%%/*}"; url="${url#*/}" ;;
+    *@*:*) url="${url#*@}"; host="${url%%:*}"; url="${url#*:}" ;;
+    *) return 1 ;;
+  esac
+  printf '%s %s\n' "${host%%:*}" "$url"
+}
+
+# Print "<state> <head sha>" for each PR or MR from <branch>, where state is
+# open, merged, or closed. Fails when the host or its CLI cannot answer.
+change_requests() {
+  local host="$1" path="$2" branch="$3"
+  case "$host" in
+    *github*)
+      have gh || return 1
+      gh pr list --repo "${host}/${path}" --head "$branch" --state all \
+        --json state,headRefOid --jq '.[] | (.state | ascii_downcase) + " " + .headRefOid'
+      ;;
+    *gitlab*)
+      have glab || return 1
+      glab mr list --repo "${host}/${path}" --source-branch "$branch" --all \
+        --output json --jq '.[] | .state + " " + .sha'
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# origin/HEAD, or origin/main or origin/master.
+default_branch() {
+  local ref
+  if ref="$(git -C "$1" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)"; then
+    printf '%s\n' "$ref"
+    return
+  fi
+  for ref in origin/main origin/master; do
+    git -C "$1" rev-parse --quiet --verify "${ref}^{commit}" >/dev/null && { printf '%s\n' "$ref"; return; }
+  done
+  return 1
+}
+
+# The branch's reflog records a commit made on it, and <default> has its tip.
+# A branch that only followed the default branch has no commits of its own.
+merged_into_default() {
+  local repo="$1" branch="$2" default="$3"
+  [[ -n "$default" ]] || return 1
+  git -C "$repo" reflog show --format=%gs "refs/heads/${branch}" -- 2>/dev/null | grep -q '^commit' || return 1
+  git -C "$repo" merge-base --is-ancestor "refs/heads/${branch}" "$default"
+}
+
+# Commits in <worktree> that no remote branch, and no given PR head, holds.
+unpushed_count() {
+  local wt="$1" sha not=(--remotes)
+  shift
+  for sha in "$@"; do
+    git -C "$wt" cat-file -e "${sha}^{commit}" 2>/dev/null && not+=("$sha")
+  done
+  git -C "$wt" rev-list --count HEAD --not "${not[@]}"
+}
+
+# judge_worktree <repo> <worktree> <branch> <default ref> <host> <path>
+# Uses CWDS and T3_CLEANUP from cmd_worktrees. Sets REASON; returns 0 when the
+# worktree can go, 1 to keep it.
+judge_worktree() {
+  local repo="$1" wt="$2" branch="$3" default="$4" host="$5" path="$6"
+  local real t3 cwd noun=PR state sha open=0 finished="" count heads=()
+  [[ -n "$branch" ]] || { REASON="detached HEAD"; return 1; }
+  real="$(cd -P "$wt" 2>/dev/null && pwd)" || { REASON="cannot open it"; return 1; }
+  t3="$(cd -P "${T3_HOME}/worktrees" 2>/dev/null && pwd)" || t3="${T3_HOME}/worktrees"
+  if [[ "$real" == "$t3"/* ]] && (( T3_CLEANUP )); then
+    REASON="T3 Code's worktree cleanup handles it"
+    return 1
+  fi
+  while IFS= read -r cwd; do
+    [[ "$cwd" == "$real" || "$cwd" == "$real"/* ]] && { REASON="a process is running in it"; return 1; }
+  done <<<"$CWDS"
+  if [[ -n "$(find "$real" -mmin "-${WORKTREE_IDLE_MINUTES}" -print -quit 2>/dev/null)" ]]; then
+    REASON="changed in the last 24 hours"
+    return 1
+  fi
+  count="$(git -C "$wt" status --porcelain --untracked-files=all 2>/dev/null)" || { REASON="git status failed"; return 1; }
+  [[ -z "$count" ]] || { REASON="uncommitted or untracked files"; return 1; }
+
+  [[ "$host" != *gitlab* ]] || noun=MR
+  while read -r state sha; do
+    case "$state" in
+      merged | closed) finished="$noun $state"; heads+=("$sha") ;;
+      ?*) open=1 ;;
+    esac
+  done < <(change_requests "$host" "$path" "$branch" </dev/null 2>/dev/null || true)
+  (( open == 0 )) || { REASON="$noun is open"; return 1; }
+  if [[ -z "$finished" ]]; then
+    merged_into_default "$repo" "$branch" "$default" ||
+      { REASON="no merged or closed $noun, and not merged into ${default:-the default branch}"; return 1; }
+    finished="merged into $default"
+  fi
+
+  count="$(unpushed_count "$wt" ${heads[@]+"${heads[@]}"})" || { REASON="cannot count unpushed commits"; return 1; }
+  (( count == 0 )) || { REASON="$count unpushed commit(s)"; return 1; }
+  REASON="$finished"
+}
+
+# Check, and with --apply remove, the worktrees of one repository.
+clean_repo_worktrees() {
+  local repo="$1" apply="$2" url="" host="" path="" default wt branch state shown failed=0
+  url="$(git -C "$repo" config --get remote.origin.url)" || true
+  if [[ -n "$url" ]]; then
+    git -C "$repo" fetch --quiet origin </dev/null 2>/dev/null || warn "Could not fetch origin in $(tilde "$repo"); using the last fetch"
+    read -r host path < <(remote_repo "$url" || true) || true
+  fi
+  default="$(default_branch "$repo")" || default=""
+
+  tilde "$repo"
+  while IFS=$'\x1f' read -r wt branch state <&3; do
+    shown="$(tilde "$wt")${branch:+ ($branch)}"
+    if [[ "$state" == locked ]]; then
+      printf '  - keep %s: locked\n' "$shown"
+    elif [[ "$state" == prunable || ! -d "$wt" ]]; then
+      printf '  %s %s %s: its folder is gone\n' "$(color 32 '✓')" "$( ((apply)) && echo pruned || echo 'would prune')" "$shown"
+    elif ! judge_worktree "$repo" "$wt" "$branch" "$default" "$host" "$path"; then
+      printf '  - keep %s: %s\n' "$shown" "$REASON"
+    elif (( ! apply )); then
+      printf '  %s would remove %s: %s\n' "$(color 32 '✓')" "$shown" "$REASON"
+    elif git -C "$repo" worktree remove "$wt"; then
+      if git -C "$repo" branch -d "$branch" >/dev/null 2>&1; then
+        ok "removed $shown and its branch: $REASON"
+      else
+        ok "removed $shown: $REASON; kept branch $branch (git branch -d: not fully merged)"
+      fi
+    else
+      err "could not remove $shown"
+      failed=1
+    fi
+  done 3< <(
+    # One "<path>\x1f<branch>\x1f<locked|prunable>" line per linked worktree;
+    # the first entry is the main checkout.
+    git -C "$repo" worktree list --porcelain | awk -v OFS=$'\x1f' '
+      /^worktree / { if (n++) print p, b, s; p = substr($0, 10); b = ""; s = "" }
+      /^branch refs\/heads\// { b = substr($0, 19) }
+      /^locked/ { s = "locked" }
+      /^prunable/ { s = "prunable" }
+      END { if (n) print p, b, s }' | tail -n +2
+  )
+  if (( apply )); then
+    git -C "$repo" worktree prune || failed=1
+  fi
+  return "$failed"
+}
+
+cmd_worktrees() {
+  local apply=0 repo failed=0
+  case "${1:-}" in
+    '') ;;
+    --apply) apply=1 ;;
+    *) err "Usage: dot worktrees [--apply]"; return 1 ;;
+  esac
+  # Never wait on a credential prompt: scheduled runs have no terminal.
+  export GIT_TERMINAL_PROMPT=0
+  [[ -n "${GIT_SSH_COMMAND:-}" ]] || export GIT_SSH_COMMAND='ssh -o BatchMode=yes'
+  CWDS="$(process_cwds)"
+  T3_CLEANUP=0
+  grep -qE '"worktreeOnMerge"[[:space:]]*:[[:space:]]*true' "${T3_HOME}/userdata/settings.json" 2>/dev/null && T3_CLEANUP=1
+
+  if (( apply )); then
+    step "Worktrees, $(date '+%Y-%m-%d %H:%M')"
+  else
+    step "Worktrees (dry run; dot worktrees --apply removes them)"
+  fi
+  for repo in "${HOME}/dev"/*/; do
+    repo="${repo%/}"
+    [[ -d "${repo}/.git" ]] || continue
+    clean_repo_worktrees "$repo" "$apply" || failed=1
+  done
+  return "$failed"
+}
+
+# A daily `dot worktrees --apply`: a systemd user timer on Linux, a launchd
+# agent on macOS. Output goes to the journal or ~/Library/Logs/dotfiles.
+install_worktree_schedule() {
+  step "Worktree cleanup schedule"
+  if is_macos; then
+    local plist="${HOME}/Library/LaunchAgents/${WORKTREE_AGENT}.plist" domain
+    domain="gui/$(id -u)"
+    mkdir -p "$(dirname "$plist")" "${HOME}/Library/Logs/dotfiles" || return 1
+    cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${WORKTREE_AGENT}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${HOME}/.local/bin/dot</string>
+    <string>--headless</string>
+    <string>worktrees</string>
+    <string>--apply</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>${HOME}/Library/Logs/dotfiles/worktrees.log</string>
+  <key>StandardErrorPath</key><string>${HOME}/Library/Logs/dotfiles/worktrees.log</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "${domain}/${WORKTREE_AGENT}" 2>/dev/null || true
+    launchctl bootstrap "$domain" "$plist" || { err "launchctl could not load $plist"; return 1; }
+    ok "launchd runs dot worktrees --apply daily; log: ~/Library/Logs/dotfiles/worktrees.log"
+    return 0
+  fi
+
+  if ! { have systemctl && systemctl --user show-environment >/dev/null 2>&1; }; then
+    err "No systemd user session; log in again, then run: dot setup"
+    return 1
+  fi
+  local dir="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+  mkdir -p "$dir" || return 1
+  cat >"${dir}/${WORKTREE_UNIT}.service" <<'EOF'
+[Unit]
+Description=Remove finished git worktrees (dot worktrees --apply)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/dot --headless worktrees --apply
+EOF
+  cat >"${dir}/${WORKTREE_UNIT}.timer" <<'EOF'
+[Unit]
+Description=Daily dot worktrees --apply
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  if ! { systemctl --user daemon-reload && systemctl --user enable --now "${WORKTREE_UNIT}.timer" >/dev/null 2>&1; }; then
+    err "Could not enable ${WORKTREE_UNIT}.timer"
+    return 1
+  fi
+  ok "systemd runs dot worktrees --apply daily; log: journalctl --user -u ${WORKTREE_UNIT}"
+  if [[ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" != yes ]]; then
+    warn "The timer only runs while you are logged in. To run it always: sudo loginctl enable-linger $(id -un)"
+  fi
+}
+
+check_worktree_schedule() {
+  if is_macos; then
+    [[ -f "${HOME}/Library/LaunchAgents/${WORKTREE_AGENT}.plist" ]] || { warn "The worktree cleanup agent is missing"; return 1; }
+    return 0
+  fi
+  systemctl --user is-enabled --quiet "${WORKTREE_UNIT}.timer" 2>/dev/null || { warn "${WORKTREE_UNIT}.timer is not enabled"; return 1; }
+}
+
 # ─── Commands ────────────────────────────────────────────────────────────────
 
 cmd_setup() {
@@ -550,7 +842,8 @@ cmd_setup() {
     printf 'Profile: %s\n' "$(profile)"
   fi
   # Links first: Pi's runtime pin and the skill lock are read from home/.
-  run_all install_packages install_linux_tools install_shell link_home install_pi install_skills configure_repo
+  run_all install_packages install_linux_tools install_shell link_home install_pi install_skills configure_repo \
+    install_worktree_schedule
   finish "Setup complete. Open a new shell, then run: dot check"
 }
 
@@ -564,7 +857,7 @@ cmd_update() {
 cmd_check() {
   local name fn failed=0
   for name in packages:check_packages tools:check_linux_tools shell:check_shell \
-    links:check_links pi:check_pi skills:check_skills; do
+    links:check_links pi:check_pi skills:check_skills schedule:check_worktree_schedule; do
     fn="${name#*:}"
     if "$fn"; then ok "${name%%:*}"; else failed=1; fi
   done
@@ -588,6 +881,8 @@ Usage: dot [--headless] <command>
   update                      Pull this repo, then upgrade everything.
   check                       Report anything setup has not done.
   link                        Link home/ into $HOME.
+  worktrees [--apply]         List finished git worktrees in ~/dev repos;
+                              --apply removes them. Setup runs it daily.
   macos                       Apply macOS preferences (opt-in).
   dock                        Set up the Dock (opt-in).
 
@@ -608,6 +903,7 @@ main() {
     update) cmd_update ;;
     check) cmd_check ;;
     link) cmd_link ;;
+    worktrees) cmd_worktrees "$@" ;;
     macos) macos_only macos && bash "${DOT_ROOT}/scripts/macos.sh" ;;
     dock) macos_only dock && bash "${DOT_ROOT}/scripts/dock.sh" ;;
     help | -h | --help) usage ;;

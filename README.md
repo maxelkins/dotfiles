@@ -30,6 +30,7 @@ dot setup [base|personal|work]  Install packages, tools, Pi, skills, and links
 dot update                      Pull this repo, then upgrade everything
 dot check                       Report anything setup has not done
 dot link                        Link home/ into $HOME
+dot worktrees [--apply]         List finished git worktrees; --apply removes them
 dot macos                       Apply macOS preferences (opt-in)
 dot dock                        Set up the Dock (opt-in)
 ```
@@ -59,6 +60,7 @@ templates/pi/           Pi files copied once, then owned by Pi
 - **Profiles (macOS).** `dot setup work` saves `work` to `~/.config/dotfiles/profile`. Every Mac installs `packages/bundle`, plus `bundle.<profile>` unless the profile is `base`.
 - **Linux tools.** Setup runs each line of `packages/install.linux` whose command is missing; update runs them all again. `install_release` in `dot` downloads the latest GitHub or GitLab release.
 - **Shell.** macOS uses zsh with Oh My Zsh. Linux keeps bash. Setup adds one line to the top of `~/.bashrc` and `~/.profile` that loads `~/.config/dotfiles/env.sh`, so `~/.local/bin` and asdf shims are on `PATH` even for non-interactive SSH commands.
+- **Worktrees.** `dot worktrees` checks the worktrees of each repository in `~/dev`, wherever `git worktree list` puts them (T3 Code's `~/.t3/worktrees`, Claude Code's `.claude/worktrees`). It lists one as finished when its branch's PR or MR is merged or closed (or, with none, the branch made commits that `origin/<default>` now has), it has no uncommitted, untracked, or unpushed work, no process runs in it, and nothing in it changed in the last 24 hours. Every other worktree is listed with the reason it stays. `--apply` removes finished ones with `git worktree remove`, `git branch -d` (a squash-merged branch stays), and `git worktree prune`, never by force. Setup schedules `dot worktrees --apply` daily: a systemd user timer on Linux (`journalctl --user -u dot-worktrees`) or a launchd agent on macOS (`~/Library/Logs/dotfiles/worktrees.log`). When T3 Code's own **Settings → Worktrees → Delete merged worktrees** is on, `dot worktrees` leaves T3 Code's worktrees to it.
 - **Local shell config.** `~/.zshrc` sources `~/.zshrc.local` when it exists. Keep machine-specific or work-only settings there.
 
 ## Pi
@@ -109,6 +111,7 @@ npm run format:check
 npm run typecheck:pi
 shellcheck dot scripts/*.sh tests/*.sh
 bash tests/secret-scanning.sh
+bash tests/worktrees.sh
 ```
 
 CI runs the same checks.
